@@ -36,13 +36,13 @@ concurrency:
 env:
   UPSTREAM: https://github.com/JUANIMAN/PerfMTK-Manager.git
   UPSTREAM_API: JUANIMAN/PerfMTK-Manager
-  # Pinned on purpose. Upstream 9.0.0 declares `sdk: ^3.10.4` and still builds with
-  # AGP 8.11.1 + Gradle 8.14, but the *current* Flutter stable refuses Gradle below
-  # 9.3.1 ("Your project's Gradle version (8.14.0) is lower than Flutter's minimum
-  # supported version of 9.3.1"), and bumping Gradle would break AGP 8.11.
-  # 3.38.5 is the first Flutter whose Dart SDK is 3.10.4, i.e. the minimum upstream
-  # asks for, and it still accepts Gradle 8.14. Bump this only together with AGP.
-  FLUTTER_VERSION: '3.38.5'
+  # Pinned on purpose. Two constraints from upstream 9.0.0 pull in opposite
+  # directions: its `animations ^3.0.0` dependency needs Dart >= 3.12 (so Flutter
+  # 3.44+), while its Android project ships Gradle 8.14 + AGP 8.11.1, and Flutter
+  # 3.44 refuses Gradle below 9.3.1. So the workflow pins the Flutter line and
+  # tools/apply_zh.py upgrades the Gradle wrapper + AGP + Kotlin to what that
+  # Flutter's own templates use (see GRADLE_VERSION / AGP_VERSION there).
+  FLUTTER_VERSION: '3.44.9'
 
 jobs:
   build:

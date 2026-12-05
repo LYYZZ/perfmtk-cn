@@ -50,6 +50,15 @@ ZH_ARB = ARB_DIR / "app_zh.arb"
 PICKER_FILE_V2 = Path("lib/features/settings/presentation/widgets/language_selection_sheet.dart")
 SETTINGS_FILE_V2 = Path("lib/features/settings/presentation/settings_screen.dart")
 
+# Must match the Flutter version pinned in .github/workflows/build-zh.yml.
+# Taken from that Flutter's own android templates (gradle_utils.dart:
+# templateDefaultGradleVersion / templateAndroidGradlePluginVersion /
+# templateKotlinGradlePluginVersion) plus the minimum Gradle the Flutter tool
+# enforces (9.3.1 as of 3.44.x).
+GRADLE_VERSION = "9.3.1"
+AGP_VERSION = "9.0.1"
+KOTLIN_VERSION = "2.3.20"
+
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
@@ -150,6 +159,15 @@ def run_arb_mode(repo: Path, translations: dict[str, str], check_only: bool) -> 
     gradle = normalize_gradle_properties(repo)
     if gradle:
         print(gradle)
+
+    for msg in normalize_android_toolchain(
+        repo, GRADLE_VERSION, AGP_VERSION, KOTLIN_VERSION
+    ):
+        print(msg)
+
+    kotlin_dsl = normalize_kotlin_dsl(repo)
+    if kotlin_dsl:
+        print(kotlin_dsl)
 
     if missing:
         print(f"[note] {len(missing)} new untranslated key(s) currently show English:")
@@ -311,6 +329,81 @@ def drop_unsupported_api(repo: Path) -> str | None:
         write(target, "\n".join(line for line in text.split("\n") if "scrollCacheExtent" not in line))
         return f"{target.relative_to(repo)}: removed scrollCacheExtent (needs a newer Flutter SDK)"
     return None
+
+
+def normalize_android_toolchain(
+    repo: Path, gradle: str, agp: str, kotlin: str
+) -> list[str]:
+    """Align the Android toolchain with what the pinned Flutter expects.
+
+    Upstream 9.0.0 ships Gradle 8.14 + AGP 8.11.1, which only works on the Flutter
+    that was current when it was released. The Flutter we pin (3.44.x, the first
+    line with Dart 3.12 that `animations ^3.0.0` requires) refuses Gradle below
+    9.3.1 and its own template uses AGP 9.0.1, so both have to move together.
+    """
+    messages: list[str] = []
+
+    wrapper = repo / "android/gradle/wrapper/gradle-wrapper.properties"
+    if wrapper.exists():
+        text = read(wrapper)
+        new = re.sub(
+            r"gradle-\d+(?:\.\d+)*-(?:all|bin)\.zip", f"gradle-{gradle}-all.zip", text
+        )
+        if new != text:
+            write(wrapper, new)
+            messages.append(f"{wrapper.relative_to(repo)}: Gradle -> {gradle}")
+
+    settings = repo / "android/settings.gradle.kts"
+    if settings.exists():
+        text = read(settings)
+        new = re.sub(
+            r'id\("com\.android\.application"\)\s+version\s+"[^"]+"',
+            f'id("com.android.application") version "{agp}"',
+            text,
+        )
+        new = re.sub(
+            r'id\("org\.jetbrains\.kotlin\.android"\)\s+version\s+"[^"]+"',
+            f'id("org.jetbrains.kotlin.android") version "{kotlin}"',
+            new,
+        )
+        if new != text:
+            write(settings, new)
+            messages.append(
+                f"{settings.relative_to(repo)}: AGP -> {agp}, Kotlin -> {kotlin}"
+            )
+
+    return messages
+
+
+def normalize_kotlin_dsl(repo: Path) -> str | None:
+    """AGP 9 dropped the `android { kotlinOptions { ... } }` block.
+
+    Flutter 3.44's own template sets the JVM target with a top-level
+    `kotlin { compilerOptions { jvmTarget = ... } }` instead, so mirror that.
+    """
+    path = repo / "android/app/build.gradle.kts"
+    if not path.exists():
+        return None
+    text = read(path)
+    original = text
+
+    text = re.sub(r"\n[ \t]*kotlinOptions\s*\{[^}]*\}\n", "\n", text)
+    if "compilerOptions" not in text:
+        text = text.replace(
+            "flutter {",
+            "kotlin {\n"
+            "    compilerOptions {\n"
+            "        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17\n"
+            "    }\n"
+            "}\n\n"
+            "flutter {",
+            1,
+        )
+
+    if text == original:
+        return None
+    write(path, text)
+    return "android/app/build.gradle.kts: kotlinOptions -> top-level kotlin.compilerOptions"
 
 
 def normalize_gradle_properties(repo: Path) -> str | None:
