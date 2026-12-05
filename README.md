@@ -6,14 +6,20 @@
 
 ## 为什么用脚本而不是 git patch / fork 合并
 
-上游几乎每次发版都会往 `lib/localization/app_locales.dart` 里加新字符串。任何存档的 diff
-都会**每次都冲突**。所以这里的做法是：
+上游几乎每次发版都会动本地化文件，任何存档的 diff 都会**每次都冲突**。所以这里的做法是：
 
 ```
-克隆上游该次提交 → tools/apply_zh.py 重新生成 zh map → 编译
+克隆上游该次提交 → tools/apply_zh.py 重新生成中文 → 编译
 ```
 
-- 译文存在 `tools/zh_strings.json`（300 条），与行号无关，上游重构本地化文件也不会失效。
+脚本会自动识别两种上游布局：
+
+| 上游版本 | 布局 | 脚本的动作 |
+|---|---|---|
+| ≥ 9.0.0 | `lib/l10n/app_en.arb` + `l10n.yaml` + gen-l10n | 生成 `lib/l10n/app_zh.arb`，由 `flutter gen-l10n` 生成 `AppLocalizationsZh` |
+| ≤ 8.9.x | `lib/localization/app_locales.dart` 手写 `en`/`es` map | 重新生成 `zh` map 并改三处注册点 |
+
+- 译文存在 `tools/zh_strings.json`（当前 381 条），与行号无关，上游重构本地化文件也不会失效。
 - 上游新增的键**不会导致构建失败**：脚本用英文原文兜底，并在日志 / Release 说明里列出
   "这次新增了哪些还没翻译的键"，你随时补进去即可。
 - 本仓库**不含任何上游源码**，所以永远不会出现合并冲突。
