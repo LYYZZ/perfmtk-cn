@@ -36,10 +36,13 @@ concurrency:
 env:
   UPSTREAM: https://github.com/JUANIMAN/PerfMTK-Manager.git
   UPSTREAM_API: JUANIMAN/PerfMTK-Manager
-  # Brand-new Flutter stable releases occasionally break third-party projects.
-  # If a run fails on a Dart compile error right after an upstream update, pin this
-  # to the last working version (e.g. '3.38.5') and enable `channel:` vs `flutter-version:`.
-  FLUTTER_CHANNEL: stable
+  # Pinned on purpose. Upstream 9.0.0 declares `sdk: ^3.10.4` and still builds with
+  # AGP 8.11.1 + Gradle 8.14, but the *current* Flutter stable refuses Gradle below
+  # 9.3.1 ("Your project's Gradle version (8.14.0) is lower than Flutter's minimum
+  # supported version of 9.3.1"), and bumping Gradle would break AGP 8.11.
+  # 3.38.5 is the first Flutter whose Dart SDK is 3.10.4, i.e. the minimum upstream
+  # asks for, and it still accepts Gradle 8.14. Bump this only together with AGP.
+  FLUTTER_VERSION: '3.38.5'
 
 jobs:
   build:
@@ -111,7 +114,7 @@ jobs:
         if: steps.gate.outputs.build == 'true'
         uses: subosito/flutter-action@v2
         with:
-          channel: ${{ env.FLUTTER_CHANNEL }}
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Apply Simplified-Chinese localization
