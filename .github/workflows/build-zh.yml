@@ -11,6 +11,11 @@ name: Build Chinese APK
 # a merge conflict to resolve when the author refactors app_locales.dart.
 
 on:
+  # Pushing to main also builds, so a manual dispatch is never the only way in.
+  # The gate below still skips the whole job when the release for that version
+  # already exists, so a routine push costs a few seconds, not a full build.
+  push:
+    branches: [main]
   schedule:
     # 03:00 UTC == 11:00 Beijing time, once a day
     - cron: '0 3 * * *'
