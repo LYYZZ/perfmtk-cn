@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 """Apply the Simplified-Chinese localization to a PerfMTK-Manager source tree.
 
-Why a script instead of a git patch/merge:
-    Upstream adds new UI strings to lib/localization/app_locales.dart on almost every
-    release. A stored diff would conflict every single time. Instead this script
-    *regenerates* the `zh` map from tools/zh_strings.json every run, falling back to
-    the English text for any key we have not translated yet. Nothing here depends on
-    line numbers, so upstream refactors of the locale file do not break it.
+Two upstream layouts are supported, picked automatically:
 
-Design notes:
-    * Idempotent: an existing `zh` map is removed and regenerated.
-    * Only 3 small registration points are touched (app.dart, the language picker and
-      the settings screen). Each is guarded, so re-running is safe.
-    * New upstream keys are reported, so translations can be filled in over time.
+  ARB layout      (upstream >= 9.0.0)  lib/l10n/app_en.arb + l10n.yaml, Flutter's
+                                       gen-l10n generates lib/l10n/generated/*.
+  Legacy layout   (upstream <= 8.9.x)  lib/localization/app_locales.dart with
+                                       hand-written `en` / `es` maps.
+
+In both cases the Chinese text lives in tools/zh_strings.json, keyed by the same
+identifiers upstream uses, and untranslated keys fall back to the English text so a
+build never fails just because upstream added a string.
+
+ARB mode writes lib/l10n/app_zh.arb; pubspec.yaml has `generate: true`, so
+`flutter build` (or an explicit `flutter gen-l10n`) produces
+`AppLocalizationsZh` and adds `zh` to `supportedLocales`. Upstream's LocaleNotifier
+validates the chosen code against `supportedLocales` and falls back to the platform
+language, so a Chinese system picks zh up automatically.
 
 Usage:
     python tools/apply_zh.py <repo-root>
-    python tools/apply_zh.py <repo-root> --extract        # rebuild zh_strings.json
     python tools/apply_zh.py <repo-root> --check-only     # report, change nothing
+    python tools/apply_zh.py <repo-root> --extract        # legacy layout only
 """
 
 from __future__ import annotations
@@ -27,15 +31,24 @@ import re
 import sys
 from pathlib import Path
 
+STRINGS_FILE = Path("tools/zh_strings.json")
+
+# ---------------------------------------------------------------- legacy layout
 LOCALE_FILE = Path("lib/localization/app_locales.dart")
 APP_FILE = Path("lib/app.dart")
 PICKER_FILE = Path("lib/presentation/widgets/language_selection_sheet.dart")
 SETTINGS_FILE = Path("lib/presentation/screens/settings_screen.dart")
-STRINGS_FILE = Path("tools/zh_strings.json")
 
 EN_START = re.compile(r"static const Map<String,\s*dynamic>\s+en\s*=\s*\{")
 ZH_START = re.compile(r"static const Map<String,\s*dynamic>\s+zh\s*=\s*\{")
 MAP_ENTRY = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+?)\s*,\s*$")
+
+# ------------------------------------------------------------------ ARB layout
+ARB_DIR = Path("lib/l10n")
+EN_ARB = ARB_DIR / "app_en.arb"
+ZH_ARB = ARB_DIR / "app_zh.arb"
+PICKER_FILE_V2 = Path("lib/features/settings/presentation/widgets/language_selection_sheet.dart")
+SETTINGS_FILE_V2 = Path("lib/features/settings/presentation/settings_screen.dart")
 
 
 def read(path: Path) -> str:
@@ -46,6 +59,95 @@ def write(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def load_translations(repo: Path) -> dict[str, str]:
+    path = repo / STRINGS_FILE
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------- ARB mode
+def patch_picker_v2(repo: Path) -> str:
+    """Add the 简体中文 row to the language sheet (after the Spanish one)."""
+    path = repo / PICKER_FILE_V2
+    if not path.exists():
+        return f"[warn] {PICKER_FILE_V2}: not found, skipped"
+    text = read(path)
+    if "code: 'zh'" in text:
+        return f"{PICKER_FILE_V2}: Chinese entry already present"
+    anchor = re.search(r"( *)(\(code: 'es'[^\n]*\),\n)", text)
+    if not anchor:
+        return f"[warn] {PICKER_FILE_V2}: cannot find the es entry anchor, skipped"
+    indent = anchor.group(1)
+    entry = (
+        f"{indent}(code: 'zh', icon: '\U0001F1E8\U0001F1F3', "
+        "title: '简体中文', subtitle: 'Chinese'),\n"
+    )
+    write(path, text[: anchor.end()] + entry + text[anchor.end():])
+    return f"{PICKER_FILE_V2}: added the Chinese entry"
+
+
+def patch_settings_v2(repo: Path) -> str:
+    """Give the current language a Chinese display name in the settings screen."""
+    path = repo / SETTINGS_FILE_V2
+    if not path.exists():
+        return f"[warn] {SETTINGS_FILE_V2}: not found, skipped"
+    text = read(path)
+    if "case 'zh':" in text:
+        return f"{SETTINGS_FILE_V2}: Chinese display name already present"
+    anchor = re.search(r"( *)case 'en':", text)
+    if not anchor:
+        return f"[warn] {SETTINGS_FILE_V2}: case 'en' anchor not found, skipped"
+    indent = anchor.group(1)
+    insert = f"{indent}case 'zh':\n{indent}  return '简体中文';\n"
+    write(path, text[: anchor.start()] + insert + text[anchor.start():])
+    return f"{SETTINGS_FILE_V2}: added the Chinese display name"
+
+
+def run_arb_mode(repo: Path, translations: dict[str, str], check_only: bool) -> int:
+    en_path = repo / EN_ARB
+    en = json.loads(read(en_path))
+
+    keys = [k for k in en if not k.startswith("@")]
+    missing = sorted(k for k in keys if k not in translations)
+    stale = sorted(k for k in translations if k not in en)
+
+    if check_only:
+        print(f"[arb] en keys: {len(keys)}  translated: {len(keys) - len(missing)}")
+        if missing:
+            print("[arb] untranslated (English fallback):", ", ".join(missing))
+        if stale:
+            print("[arb] stale keys in zh_strings.json:", ", ".join(stale))
+        return 0
+
+    out: dict[str, object] = {"@@locale": "zh"}
+    for key, value in en.items():
+        if key == "@@locale":
+            # Must stay "zh": copying the template's value would declare this file
+            # as English and gen-l10n would either complain or emit the wrong class.
+            continue
+        if key.startswith("@"):
+            # Carry the placeholder declarations over so gen-l10n validates them.
+            out[key] = value
+        else:
+            out[key] = translations.get(key, value)
+
+    write(repo / ZH_ARB, json.dumps(out, ensure_ascii=False, indent=2) + "\n")
+    print(
+        f"{ZH_ARB}: wrote {len(keys) - len(missing)} translated / {len(keys)} total keys"
+    )
+    print(patch_picker_v2(repo))
+    print(patch_settings_v2(repo))
+
+    if missing:
+        print(f"[note] {len(missing)} new untranslated key(s) currently show English:")
+        print("       " + ", ".join(missing))
+    if stale:
+        print(f"[note] {len(stale)} stale key(s) in zh_strings.json (safe to drop): {', '.join(stale)}")
+    return 0
+
+
+# ------------------------------------------------------------------ legacy mode
 def parse_dart_string(raw: str) -> str:
     """Parse a single-quoted or double-quoted Dart string literal."""
     raw = raw.strip()
@@ -104,9 +206,7 @@ def strip_existing_zh(text: str) -> str:
     if block is None:
         return text
     start, closing = block
-    # drop the declaration line (start-1) through the closing brace
     del lines[start - 1 : closing + 1]
-    # collapse a trailing blank line left behind
     if start - 1 < len(lines) and lines[start - 1].strip() == "" and start - 2 >= 0 and lines[start - 2].strip() == "":
         del lines[start - 1]
     return "\n".join(lines)
@@ -153,7 +253,7 @@ def registration_patches(repo: Path) -> list[str]:
         indent = anchor.group(1)
         text = (
             text[: anchor.end()]
-            + f"{indent}(code: 'zh', icon: '\U0001F1E8\U0001F1F3', title: '\u7b80\u4f53\u4e2d\u6587', subtitle: 'Chinese'),\n"
+            + f"{indent}(code: 'zh', icon: '\U0001F1E8\U0001F1F3', title: '简体中文', subtitle: 'Chinese'),\n"
             + text[anchor.end():]
         )
         messages.append(f"{PICKER_FILE}: added the Chinese entry")
@@ -172,7 +272,7 @@ def registration_patches(repo: Path) -> list[str]:
             indent = anchor.group(1)
             text = (
                 text[: anchor.start()]
-                + f"{indent}case 'zh':\n{indent}  return '\u7b80\u4f53\u4e2d\u6587';\n"
+                + f"{indent}case 'zh':\n{indent}  return '简体中文';\n"
                 + text[anchor.start():]
             )
             messages.append(f"{SETTINGS_FILE}: added the Chinese display name")
@@ -186,15 +286,19 @@ def registration_patches(repo: Path) -> list[str]:
 def drop_unsupported_api(repo: Path) -> str | None:
     """ScrollCacheExtent exists only in newer Flutter SDKs. Dropping the argument is
     safe: it is a scroll pre-render hint, not behaviour."""
-    target = repo / "lib/presentation/screens/app_profiles_screen.dart"
-    if not target.exists():
-        return None
-    text = read(target)
-    if "scrollCacheExtent" not in text:
-        return None
-    new_text = "\n".join(line for line in text.split("\n") if "scrollCacheExtent" not in line)
-    write(target, new_text)
-    return f"{target.relative_to(repo)}: removed scrollCacheExtent (needs a newer Flutter SDK)"
+    candidates = [
+        repo / "lib/presentation/screens/app_profiles_screen.dart",
+        repo / "lib/features/app_profiles/presentation/app_profiles_screen.dart",
+    ]
+    for target in candidates:
+        if not target.exists():
+            continue
+        text = read(target)
+        if "scrollCacheExtent" not in text:
+            return None
+        write(target, "\n".join(line for line in text.split("\n") if "scrollCacheExtent" not in line))
+        return f"{target.relative_to(repo)}: removed scrollCacheExtent (needs a newer Flutter SDK)"
+    return None
 
 
 def normalize_gradle_properties(repo: Path) -> str | None:
@@ -213,18 +317,7 @@ def normalize_gradle_properties(repo: Path) -> str | None:
     return "android/gradle.properties: removed org.gradle.java.home (author's local JDK path)"
 
 
-def main() -> int:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    flags = {a for a in sys.argv[1:] if a.startswith("--")}
-    if not args:
-        print(__doc__)
-        return 2
-
-    repo = Path(args[0]).resolve()
-    if not (repo / LOCALE_FILE).exists():
-        print(f"[FAIL] {LOCALE_FILE} not found under {repo}")
-        return 1
-
+def run_legacy_mode(repo: Path, translations: dict[str, str], flags: set[str]) -> int:
     locale_text = strip_existing_zh(read(repo / LOCALE_FILE))
     lines = locale_text.split("\n")
     block = find_map_block(lines, EN_START)
@@ -248,10 +341,6 @@ def main() -> int:
         print(f"extracted {len(existing)} translated strings -> {STRINGS_FILE}")
         return 0
 
-    translations: dict[str, str] = {}
-    if strings_path.exists():
-        translations = json.loads(strings_path.read_text(encoding="utf-8"))
-
     missing = sorted(k for k in english if k not in translations)
     stale = sorted(k for k in translations if k not in english)
 
@@ -263,7 +352,6 @@ def main() -> int:
             print("stale translations:", ", ".join(stale))
         return 0
 
-    # regenerate the zh map: translated value if we have one, English as fallback
     body = ["  // Simplified Chinese (zh) - generated by tools/apply_zh.py", "  static const Map<String, dynamic> zh = {"]
     for key in english:
         value = translations.get(key) or english[key]
@@ -304,6 +392,26 @@ def main() -> int:
         print(f"[note] {len(stale)} stale key(s) in zh_strings.json (safe to drop): {', '.join(stale)}")
 
     return 0
+
+
+def main() -> int:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    flags = {a for a in sys.argv[1:] if a.startswith("--")}
+    if not args:
+        print(__doc__)
+        return 2
+
+    repo = Path(args[0]).resolve()
+    translations = load_translations(repo)
+
+    if (repo / EN_ARB).exists():
+        return run_arb_mode(repo, translations, "--check-only" in flags)
+
+    if (repo / LOCALE_FILE).exists():
+        return run_legacy_mode(repo, translations, flags)
+
+    print(f"[FAIL] neither {EN_ARB} nor {LOCALE_FILE} exists under {repo}")
+    return 1
 
 
 if __name__ == "__main__":
