@@ -139,6 +139,18 @@ def run_arb_mode(repo: Path, translations: dict[str, str], check_only: bool) -> 
     print(patch_picker_v2(repo))
     print(patch_settings_v2(repo))
 
+    # The same host-environment fixes the legacy layout needs apply here too.
+    # Upstream 9.0.0 still pins android/gradle.properties to the author's Windows
+    # JDK, which makes every Gradle run outside his machine die with
+    # "Java home supplied is invalid".
+    compat = drop_unsupported_api(repo)
+    if compat:
+        print(compat)
+
+    gradle = normalize_gradle_properties(repo)
+    if gradle:
+        print(gradle)
+
     if missing:
         print(f"[note] {len(missing)} new untranslated key(s) currently show English:")
         print("       " + ", ".join(missing))
